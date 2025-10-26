@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Jumper — улучшенная версия</title>
+  <style>
+    :root{--bg:#0b1220;--player:#ffd166;--platform:#1982c4;--text:#e6eef8}
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    body{background:linear-gradient(180deg,#071124 0%,var(--bg) 100%);display:flex;align-items:center;justify-content:center;color:var(--text)}
+    .wrap{width:100%;max-width:720px;padding:16px}
+    .card{background:rgba(255,255,255,0.03);border-radius:12px;padding:12px;box-shadow:0 6px 18px rgba(2,6,23,0.6)}
+    header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+    header h1{font-size:16px;margin:0}
+    #gameCanvas{display:block;width:100%;height:640px;background:transparent;border-radius:8px}
+    .hud{display:flex;gap:8px;align-items:center}
+    .btn{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.03);padding:6px 10px;border-radius:8px;color:var(--text);cursor:pointer}
+    .controls{display:flex;gap:6px;justify-content:center;margin-top:10px}
+    .touch{display:none}
+    @media (max-width:600px){
+      #gameCanvas{height:540px}
+      .touch{display:flex;gap:12px;margin-top:12px;justify-content:center}
+      .touch button{flex:1;padding:14px;border-radius:10px;font-size:16px}
+    }
+    .footer{font-size:12px;color:rgba(230,238,248,0.7);margin-top:10px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <header>
+        <h1>Jumper — прыгай выше!</h1>
+        <div class="hud">
+          <div id="score">Score: 0</div>
+          <button id="restart" class="btn">Restart</button>
+        </div>
+      </header>
+      <canvas id="gameCanvas" width="720" height="640"></canvas>
+      <div class="controls">
+        <div style="font-size:13px">← → или A D — движение</div>
+      </div>
+      <div class="touch">
+        <button id="leftTouch" class="btn">◀</button>
+        <button id="jumpTouch" class="btn">▲</button>
+        <button id="rightTouch" class="btn">▶</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const DPR = Math.max(1, window.devicePixelRatio || 1);
+    function resize() {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.round(rect.width * DPR);
+      canvas.height = Math.round(rect.height * DPR);
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const gravity = 0.25;
+    const jumpVelocity = -15;
+    let score = 0;
+    let highScore = 0;
+    let gameOver = false;
+    let maxHeight = 0;
+    let animationId = null; // <- контроль цикла
+
+    const player = {
+      x: canvas.width/(2*DPR) - 18,
+      y: canvas.height/(DPR) - 120,
+      w: 36,
+      h: 36,
+      vx: 0,
+      vy: 0
+    };
+
+    const platforms = [];
+    const keys = {left:false,right:false};
+
+    document.addEventListener('keydown', e => {
+      if(e.code === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+      if(e.code === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+      if(e.code === 'Enter' && gameOver) init();
+    });
+    document.addEventListener('keyup', e => {
+      if(e.code === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+      if(e.code === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+    });
+
+    document.getElementById('leftTouch').addEventListener('touchstart', e=>{e.preventDefault(); keys.left = true});
+    document.getElementById('leftTouch').addEventListener('touchend', e=>{e.preventDefault(); keys.left = false});
+    document.getElementById('rightTouch').addEventListener('touchstart', e=>{e.preventDefault(); keys.right = true});
+    document.getElementById('rightTouch').addEventListener('touchend', e=>{e.preventDefault(); keys.right = false});
+    document.getElementById('jumpTouch').addEventListener('touchstart', e=>{e.preventDefault(); doJump()});
+
+    document.getElementById('restart').addEventListener('click', init);
+
+    function rand(min,max){return Math.random()*(max-min)+min}
+
+    function createInitialPlatforms(){
+      platforms.length = 0;
+      const baseY = canvas.height/(DPR) - 20;
+      platforms.push({x: canvas.width/(2*DPR) - 100, y: baseY, w: 200, h: 15});
+      for(let i=1;i<8;i++){
+        platforms.push({
+          x: rand(10, (canvas.width/DPR)-110),
+          y: baseY - i*80,
+          w: rand(80,140),
+          h: 12
+        });
+      }
+    }
+
+    function init(){
+      cancelAnimationFrame(animationId); // 🔧 стоп старый цикл
+      score = 0; gameOver = false; maxHeight = 0;
+      player.x = (canvas.width/(2*DPR)) - player.w/2;
+      player.y = canvas.height/(DPR) - 160;
+      player.vx = 0; player.vy = 0;
+      createInitialPlatforms();
+      lastTime = 0;
+      loop();
+    }
+
+    function doJump(){
+      if(player.vy > 0) return;
+      player.vy = jumpVelocity;
+    }
+
+    function update(){
+      if(keys.left) player.vx = Math.max(player.vx - 1, -6);
+      else if(keys.right) player.vx = Math.min(player.vx + 1, 6);
+      else player.vx *= 0.9;
+
+      player.x += player.vx;
+      player.y += player.vy;
+      player.vy += gravity;
+
+      const width = canvas.width/DPR;
+      if(player.x + player.w < 0) player.x = width;
+      if(player.x > width) player.x = -player.w;
+
+      if(player.vy > 0){
+        for(let p of platforms){
+          if(player.x + player.w > p.x && player.x < p.x + p.w){
+            if(player.y + player.h <= p.y + 6 && player.y + player.h + player.vy >= p.y){
+              player.y = p.y - player.h;
+              player.vy = jumpVelocity * 0.9;
+            }
+          }
+        }
+      }
+
+      const trigger = canvas.height/(DPR) * 0.35;
+      if(player.y < trigger){
+        const dy = trigger - player.y;
+        player.y = trigger;
+        for(let p of platforms){ p.y += dy; }
+        maxHeight += dy;
+        score = Math.floor(maxHeight / 10);
+      }
+
+      for(let i = platforms.length-1;i>=0;i--){
+        if(platforms[i].y > canvas.height/(DPR) + 50) platforms.splice(i,1);
+      }
+      while(platforms.length < 9){
+        const lastY = Math.min(...platforms.map(p=>p.y));
+        const newY = lastY - rand(60,120);
+        platforms.push({x: rand(10,(canvas.width/DPR)-140), y: newY, w: rand(70,140), h:12});
+      }
+
+      if(player.y > canvas.height/(DPR) + 100){
+        gameOver = true;
+        highScore = Math.max(highScore, score);
+      }
+    }
+
+    function draw(){
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      const w = canvas.width/DPR, h = canvas.height/DPR;
+      const g = ctx.createLinearGradient(0,0,0,h);
+      g.addColorStop(0,'#071124'); g.addColorStop(1,'#071b2b');
+      ctx.fillStyle = g; ctx.fillRect(0,0,w,h);
+
+      for(let p of platforms){
+        ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--platform') || '#1982c4';
+        roundRect(ctx, p.x, p.y, p.w, p.h, 6);
+        ctx.fill();
+      }
+
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--player') || '#ffd166';
+      roundRect(ctx, player.x, player.y, player.w, player.h, 8);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(230,238,248,0.95)';
+      ctx.font = '16px system-ui, Arial';
+      ctx.fillText('Score: ' + Math.floor(score), 12, 22);
+      ctx.fillText('High: ' + Math.floor(highScore), 12, 42);
+
+      if(gameOver){
+        ctx.fillStyle = 'rgba(0,0,0,0.5)';
+        ctx.fillRect(0,h/2-60,w,120);
+        ctx.fillStyle = 'white';
+        ctx.textAlign = 'center';
+        ctx.font = '24px system-ui, Arial';
+        ctx.fillText('Game Over', w/2, h/2 - 6);
+        ctx.font = '14px system-ui, Arial';
+        ctx.fillText('Нажмите Restart или Enter чтобы начать', w/2, h/2 + 24);
+        ctx.textAlign = 'start';
+      }
+    }
+
+    function roundRect(ctx,x,y,w,h,r){
+      ctx.beginPath();
+      ctx.moveTo(x+r,y);
+      ctx.arcTo(x+w,y,x+w,y+h,r);
+      ctx.arcTo(x+w,y+h,x,y+h,r);
+      ctx.arcTo(x,y+h,x,y,r);
+      ctx.arcTo(x,y,x+w,y,r);
+      ctx.closePath();
+    }
+
+    let lastTime = 0;
+    function loop(t){
+      if(gameOver) { draw(); return; }
+      const dt = t - lastTime; lastTime = t;
+      update();
+      draw();
+      animationId = requestAnimationFrame(loop); // сохраняем ID кадра
+    }
+
+    init();
+    canvas.addEventListener('pointerdown', e=>{ doJump(); });
+  </script>
+</body>
+</html>
